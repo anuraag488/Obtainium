@@ -1,7 +1,8 @@
 name: My build
 on: workflow_dispatch
 permissions:
-  contents: read
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,12 +21,33 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/key.jks"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Error: KEYSTORE_BASE64 secret is not set." >&2
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/key.jks"
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass pass:android \
             --out Obtainium-signed.apk build/app/outputs/flutter-apk/app-normal-release.apk
-          rm "$RUNNER_TEMP/key.jks"
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.jks"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: apk
           path: Obtainium-signed.apk
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FULL_VER=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')
+          VERSION_NAME="${FULL_VER%%+*}"
+          RELEASE_TAG="v${VERSION_NAME}"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" Obtainium-signed.apk --clobber
+          else
+            gh release create "$RELEASE_TAG" Obtainium-signed.apk \
+              --title "Obtainium ${RELEASE_TAG}" \
+              --generate-notes
+          fi

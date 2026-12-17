@@ -19,11 +19,10 @@ jobs:
       - name: Sign APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KS_PASS }}
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/key.jks"
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$APKSIGNER" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass env:KS_PASS \
+          "$APKSIGNER" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass pass:android \
             --out Obtainium-signed.apk build/app/outputs/flutter-apk/app-normal-release.apk
           rm "$RUNNER_TEMP/key.jks"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

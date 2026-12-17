@@ -27,6 +27,7 @@ import 'package:obtainium/utils/locale_utils.dart';
 import 'package:obtainium/utils/native_features.dart';
 import 'package:obtainium/utils/nav_helper.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:silent_bridge_installer/silent_bridge_installer.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -923,6 +924,67 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       if (settingsProvider.installerMode == InstallerMode.external.name)
         const CardTile(child: _ExternalInstallerTile()),
+      if (settingsProvider.installerMode == InstallerMode.external.name)
+        ToggleTile(
+          label: 'Silent background IPC bridge (Auto TCP/IP 5555)',
+          value: settingsProvider.externalInstallerSilentBridge,
+          onChanged: (value) async {
+            if (!value) {
+              settingsProvider.externalInstallerSilentBridge = false;
+              return;
+            }
+            final targetPkg = settingsProvider.externalInstallerPackage;
+            if (targetPkg == null || targetPkg.isEmpty) {
+              showError(
+                ObtainiumError(tr('externalInstallerRequired')),
+                context,
+              );
+              return;
+            }
+            final ping = await SilentBridgeInstaller.ping(
+              packageName: targetPkg,
+            );
+            if (!context.mounted) return;
+            if (!ping.available) {
+              settingsProvider.externalInstallerSilentBridge = false;
+              showError(
+                ObtainiumError(
+                  '$targetPkg does not expose the silent IPC bridge (anu.autotcpip.action.BIND_SILENT_INSTALLER).',
+                ),
+                context,
+              );
+              return;
+            }
+            settingsProvider.externalInstallerSilentBridge = true;
+            if (!ping.enabled) {
+              showMessage(
+                ObtainiumError(
+                  'Bridge found, but disabled in $targetPkg → Package Installer Settings → Allow background IPC bridge.',
+                ),
+                context,
+              );
+            } else if (!ping.callerAllowed) {
+              showMessage(
+                ObtainiumError(
+                  'Bridge enabled, but Obtainium is not in $targetPkg Skip UI selected packages.',
+                ),
+                context,
+              );
+            } else if (!ping.adbPortOpen && !ping.adbPaired) {
+              showMessage(
+                ObtainiumError(
+                  'Bridge ready, but local ADB is not paired or open in $targetPkg yet.',
+                ),
+                context,
+              );
+            }
+          },
+          helpWidgets: const [
+            Text(
+              'Uses a bound IPC service (anu.autotcpip.action.BIND_SILENT_INSTALLER) for unattended background updates without Display Over Other Apps permission.',
+            ),
+          ],
+        ),
       _fieldTile(
         context,
         Column(

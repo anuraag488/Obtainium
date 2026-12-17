@@ -235,6 +235,14 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  bool get externalInstallerSilentBridge =>
+      _getBool('externalInstallerSilentBridge') ?? false;
+
+  set externalInstallerSilentBridge(bool val) {
+    prefs?.setBool('externalInstallerSilentBridge', val);
+    notifyListeners();
+  }
+
   ThemeSettings get theme {
     final stored = _getInt('theme');
     if (stored != null && stored >= 0 && stored < ThemeSettings.values.length) {

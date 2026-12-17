@@ -1,14 +1,11 @@
-import 'package:android_intent_plus/android_intent.dart';
-import 'package:android_intent_plus/flag.dart';
 import 'package:easy_localization/easy_localization.dart';
-import 'package:flutter/services.dart';
 import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/custom_errors.dart';
 import 'package:obtainium/installers/installer.dart';
 import 'package:obtainium/installers/install_utils.dart';
 import 'package:obtainium/providers/external_install_bridge.dart';
-import 'package:obtainium/providers/settings_provider.dart' show obtainiumId;
 import 'package:obtainium/providers/source_provider.dart';
+import 'package:silent_bridge_installer/silent_bridge_installer.dart';
 
 const String _apkMime = 'application/vnd.android.package-archive';
 const String _bundleMime = 'application/zip';
@@ -31,11 +28,12 @@ const int _singleCheckAttempts = 2;
 
 /// Installs by handing the downloaded file to a user-chosen installer app.
 ///
-/// The native bridge launches the installer with
-/// `Intent.EXTRA_RETURN_RESULT` and watches for the installer's own result, a
-/// package-change broadcast, or a timeout, so the outcome is authoritative
-/// instead of being inferred from app-lifecycle events. The package state is
-/// still verified before reporting success.
+/// When `externalInstallerSilentBridge` is enabled and the
+/// target installer exposes the bound IPC service
+/// (`anu.autotcpip.action.BIND_SILENT_INSTALLER`), installs run headlessly
+/// without launching an Activity (working in background WorkManager updates
+/// without SYSTEM_ALERT_WINDOW). Otherwise, the native bridge launches the
+/// installer Activity with `Intent.EXTRA_RETURN_RESULT`.
 class ExternalInstaller extends Installer {
   ExternalInstaller(super.settingsProvider);
 
@@ -45,9 +43,38 @@ class ExternalInstaller extends Installer {
   @override
   bool get wantsContainerHandoff => true;
 
-  // Assumes the chosen installer installs without asking.
   @override
-  Future<bool> canInstallSilently(App app) async => true;
+  Future<bool> canInstallSilently(App app) async {
+    final targetPackage = settingsProvider.externalInstallerPackage;
+    if (!settingsProvider.externalInstallerSilentBridge ||
+        targetPackage == null) {
+      AppLogger.info(
+        'App will not be installed silently: the external installer always requires user interaction: ${app.id}',
+      );
+      return false;
+    }
+
+    final ping = await SilentBridgeInstaller.ping(packageName: targetPackage);
+    if (!ping.available) {
+      AppLogger.info(
+        'App will not be installed silently: $targetPackage does not expose silent IPC bridge: ${app.id}',
+      );
+      return false;
+    }
+    if (!ping.enabled || !ping.callerAllowed) {
+      AppLogger.info(
+        'App will not be installed silently: silent IPC bridge disabled or caller not allowed in $targetPackage (enabled=${ping.enabled}, callerAllowed=${ping.callerAllowed}): ${app.id}',
+      );
+      return false;
+    }
+    if (!ping.adbPortOpen && !ping.adbPaired) {
+      AppLogger.info(
+        'App will not be installed silently: $targetPackage has no local ADB ready (port5555=${ping.adbPortOpen}, paired=${ping.adbPaired}): ${app.id}',
+      );
+      return false;
+    }
+    return true;
+  }
 
   @override
   Future<bool> checkPermission() async =>
@@ -73,14 +100,48 @@ class ExternalInstaller extends Installer {
 
     final baseline = await captureInstallBaseline(appId);
 
-    // The bridge is registered by MainActivity only, so it is missing in the
-    // WorkManager isolate.
-    try {
-      await ExternalInstallerBridge.instance.contentUriForFile(
-        apkFilePaths.first,
+    if (settingsProvider.externalInstallerSilentBridge) {
+      AppLogger.info(
+        'Silent IPC bridge ($targetPackage) is handling $appId (${apkFilePaths.length} file(s)).',
       );
-    } on MissingPluginException {
-      return _installInBackground(apkFilePaths.first, appId, baseline);
+      final bridgeResult = await SilentBridgeInstaller.install(
+        apkFilePaths,
+        packageName: targetPackage,
+      );
+      if (bridgeResult.bridgeBound) {
+        if (bridgeResult.success || bridgeResult.selfUpdateDetached) {
+          final verified = await waitForPackageInstall(
+            appId,
+            baseline,
+            attempts: _confirmAttempts,
+          );
+          if (!verified) {
+            AppLogger.warn(
+              'Silent IPC bridge reported success for $appId but package state did not change.',
+            );
+          }
+          return verified ? InstallResult.success() : InstallResult.cancelled();
+        }
+        if (bridgeResult.awaitingUserAction) {
+          AppLogger.info(
+            'Silent IPC bridge for $appId is awaiting user confirmation.',
+          );
+          return InstallResult.cancelled();
+        }
+        final errMsg = bridgeResult.message.isNotEmpty
+            ? bridgeResult.message
+            : 'Silent IPC bridge failed (status ${bridgeResult.statusCode}).';
+        AppLogger.warn('Silent IPC bridge failed for $appId: $errMsg');
+        throw ObtainiumError(errMsg);
+      }
+      AppLogger.warn(
+        'Silent IPC bridge could not bind to $targetPackage for $appId: ${bridgeResult.message}',
+      );
+      throw ObtainiumError(
+        bridgeResult.message.isNotEmpty
+            ? bridgeResult.message
+            : 'Could not bind to silent IPC bridge on $targetPackage.',
+      );
     }
 
     late ExternalInstallResult lastResult;
@@ -130,51 +191,6 @@ class ExternalInstaller extends Installer {
       );
     }
     return verified ? InstallResult.success() : InstallResult.cancelled();
-  }
-
-  /// Starts the installer without an Activity, then watches the package state.
-  Future<InstallResult> _installInBackground(
-    String path,
-    String appId,
-    InstallBaseline baseline,
-  ) async {
-    final uri = _fileProviderUri(path);
-    if (uri == null) throw ObtainiumError(tr('badDownload'));
-    AppLogger.info('Background handoff to external installer: $appId');
-    await AndroidIntent(
-      action: 'android.intent.action.VIEW',
-      data: uri,
-      type: _mimeForPath(path),
-      package: settingsProvider.externalInstallerPackage,
-      componentName: settingsProvider.externalInstallerComponent,
-      flags: <int>[
-        Flag.FLAG_ACTIVITY_NEW_TASK,
-        Flag.FLAG_GRANT_READ_URI_PERMISSION,
-      ],
-    ).launch();
-    // Up to 2 minutes (240 checks, 500ms apart).
-    final verified = await waitForPackageInstall(
-      appId,
-      baseline,
-      attempts: 240,
-    );
-    if (!verified) {
-      AppLogger.warn('Background external install not confirmed: $appId');
-    }
-    return verified ? InstallResult.success() : InstallResult.cancelled();
-  }
-
-  /// Matches the `files_root` entry in res/xml/file_paths.xml.
-  String? _fileProviderUri(String path) {
-    final match = RegExp(
-      r'^/storage/emulated/\d+/Android/data/dev\.imranr\.obtainium/(.+)$',
-    ).firstMatch(path);
-    if (match == null) return null;
-    return Uri(
-      scheme: 'content',
-      host: obtainiumId,
-      pathSegments: ['files_root', ...match[1]!.split('/')],
-    ).toString();
   }
 
   String _mimeForPath(String path) {

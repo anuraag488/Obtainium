@@ -72,6 +72,8 @@ dependencies:
   flutter_charset_detector: ^6.0.0
   flutter_markdown_plus: ^1.0.12
   workmanager: ^0.10.10
+  silent_bridge_installer:
+    path: packages/silent_bridge_installer
   logger: ^2.8.0
 
 dev_dependencies:

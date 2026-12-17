@@ -708,16 +708,34 @@ extension AppsProviderInstall on AppsProvider {
       }
 
       if (installer.wantsContainerHandoff) {
-        if (dir.type == DownloadedDirType.splitApks) {
+        final useSilentBridge =
+            installer.modeKey == 'external' &&
+            settingsProvider.externalInstallerSilentBridge;
+        if (dir.type == DownloadedDirType.splitApks && !useSilentBridge) {
           // The external installer opens one file per intent, so it can't run
           // an install session for base + split APKs from separate downloads.
           throw ObtainiumError(tr('splitApksUnsupportedByExternalInstaller'));
         }
-        // Hand off the original bundle file (XAPK/ZIP/tarball) to the
-        // third-party installer rather than the extracted split APKs.
+        final List<String> handoffPaths;
+        if (useSilentBridge &&
+            (dir.type == DownloadedDirType.splitApks ||
+                dir.type == DownloadedDirType.tarball)) {
+          apkFiles = _preferMatchingApk(apkFiles, dir.appId).cast<File>().toList();
+          if (dir.type == DownloadedDirType.splitApks) {
+            apkFiles = _moveSplitBaseFirst(apkFiles);
+          }
+          if (apkFiles.isEmpty) {
+            throw NoAPKError();
+          }
+          handoffPaths = apkFiles.map((f) => f.path).toList();
+        } else {
+          handoffPaths = [dir.file.path];
+        }
+        // Hand off the bundle container (or extracted splits for the silent bridge)
+        // to the third-party installer.
         try {
           final result = await installer.installApk(
-            [dir.file.path],
+            handoffPaths,
             appId: dir.appId,
             installOptions: installOptions,
           );

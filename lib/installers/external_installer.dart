@@ -1,9 +1,13 @@
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:android_intent_plus/flag.dart';
 import 'package:easy_localization/easy_localization.dart';
+import 'package:flutter/services.dart';
 import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/custom_errors.dart';
 import 'package:obtainium/installers/installer.dart';
 import 'package:obtainium/installers/install_utils.dart';
 import 'package:obtainium/providers/external_install_bridge.dart';
+import 'package:obtainium/providers/settings_provider.dart' show obtainiumId;
 import 'package:obtainium/providers/source_provider.dart';
 
 const String _apkMime = 'application/vnd.android.package-archive';
@@ -41,13 +45,9 @@ class ExternalInstaller extends Installer {
   @override
   bool get wantsContainerHandoff => true;
 
+  // Assumes the chosen installer installs without asking.
   @override
-  Future<bool> canInstallSilently(App app) async {
-    AppLogger.info(
-      'App will not be installed silently: the external installer always requires user interaction: ${app.id}',
-    );
-    return false;
-  }
+  Future<bool> canInstallSilently(App app) async => true;
 
   @override
   Future<bool> checkPermission() async =>
@@ -72,6 +72,16 @@ class ExternalInstaller extends Installer {
     }
 
     final baseline = await captureInstallBaseline(appId);
+
+    // The bridge is registered by MainActivity only, so it is missing in the
+    // WorkManager isolate.
+    try {
+      await ExternalInstallerBridge.instance.contentUriForFile(
+        apkFilePaths.first,
+      );
+    } on MissingPluginException {
+      return _installInBackground(apkFilePaths.first, appId, baseline);
+    }
 
     late ExternalInstallResult lastResult;
     var reportedInstalled = false;
@@ -120,6 +130,51 @@ class ExternalInstaller extends Installer {
       );
     }
     return verified ? InstallResult.success() : InstallResult.cancelled();
+  }
+
+  /// Starts the installer without an Activity, then watches the package state.
+  Future<InstallResult> _installInBackground(
+    String path,
+    String appId,
+    InstallBaseline baseline,
+  ) async {
+    final uri = _fileProviderUri(path);
+    if (uri == null) throw ObtainiumError(tr('badDownload'));
+    AppLogger.info('Background handoff to external installer: $appId');
+    await AndroidIntent(
+      action: 'android.intent.action.VIEW',
+      data: uri,
+      type: _mimeForPath(path),
+      package: settingsProvider.externalInstallerPackage,
+      componentName: settingsProvider.externalInstallerComponent,
+      flags: <int>[
+        Flag.FLAG_ACTIVITY_NEW_TASK,
+        Flag.FLAG_GRANT_READ_URI_PERMISSION,
+      ],
+    ).launch();
+    // Up to 2 minutes (240 checks, 500ms apart).
+    final verified = await waitForPackageInstall(
+      appId,
+      baseline,
+      attempts: 240,
+    );
+    if (!verified) {
+      AppLogger.warn('Background external install not confirmed: $appId');
+    }
+    return verified ? InstallResult.success() : InstallResult.cancelled();
+  }
+
+  /// Matches the `files_root` entry in res/xml/file_paths.xml.
+  String? _fileProviderUri(String path) {
+    final match = RegExp(
+      r'^/storage/emulated/\d+/Android/data/dev\.imranr\.obtainium/(.+)$',
+    ).firstMatch(path);
+    if (match == null) return null;
+    return Uri(
+      scheme: 'content',
+      host: obtainiumId,
+      pathSegments: ['files_root', ...match[1]!.split('/')],
+    ).toString();
   }
 
   String _mimeForPath(String path) {

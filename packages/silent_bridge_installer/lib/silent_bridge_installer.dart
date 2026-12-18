@@ -13,6 +13,7 @@ class SilentBridgePingResult {
   final int protocolVersion;
   final bool enabled;
   final bool callerAllowed;
+  final bool allowlistRestricted;
   final bool adbPortOpen;
   final bool adbPaired;
   final String callerPackage;
@@ -22,6 +23,7 @@ class SilentBridgePingResult {
     required this.protocolVersion,
     required this.enabled,
     required this.callerAllowed,
+    required this.allowlistRestricted,
     required this.adbPortOpen,
     required this.adbPaired,
     this.callerPackage = '',
@@ -32,12 +34,10 @@ class SilentBridgePingResult {
     protocolVersion: 0,
     enabled: false,
     callerAllowed: false,
+    allowlistRestricted: false,
     adbPortOpen: false,
     adbPaired: false,
   );
-
-  bool get isReadyForSilentInstall =>
-      available && enabled && callerAllowed && (adbPortOpen || adbPaired);
 }
 
 class SilentBridgeInstallResult {
@@ -69,11 +69,16 @@ class SilentBridgeInstaller {
 
   static Future<SilentBridgePingResult> ping({
     required String packageName,
+    String? targetAppPackage,
   }) async {
     try {
+      final args = <String, dynamic>{'packageName': packageName};
+      if (targetAppPackage != null && targetAppPackage.isNotEmpty) {
+        args['targetAppPackage'] = targetAppPackage;
+      }
       final res = await _channel.invokeMapMethod<String, dynamic>(
         'pingBridge',
-        <String, dynamic>{'packageName': packageName},
+        args,
       );
       if (res == null) {
         return SilentBridgePingResult.unavailable();
@@ -83,6 +88,7 @@ class SilentBridgeInstaller {
         protocolVersion: (res['protocolVersion'] as num?)?.toInt() ?? 0,
         enabled: res['enabled'] == true,
         callerAllowed: res['callerAllowed'] == true,
+        allowlistRestricted: res['allowlistRestricted'] == true,
         adbPortOpen: res['adbPortOpen'] == true,
         adbPaired: res['adbPaired'] == true,
         callerPackage: (res['callerPackage'] as String?) ?? '',
@@ -98,16 +104,18 @@ class SilentBridgeInstaller {
     List<String> filePaths, {
     required String packageName,
     bool? showNotifications,
-    bool allowSessionFallback = false,
+    bool? allowSessionFallback,
   }) async {
     try {
       final args = <String, dynamic>{
         'packageName': packageName,
         'filePaths': filePaths,
-        'allowSessionFallback': allowSessionFallback,
       };
       if (showNotifications != null) {
         args['showNotifications'] = showNotifications;
+      }
+      if (allowSessionFallback != null) {
+        args['allowSessionFallback'] = allowSessionFallback;
       }
       final res = await _channel.invokeMapMethod<String, dynamic>(
         'installViaBridge',

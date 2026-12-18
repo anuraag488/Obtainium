@@ -1,11 +1,15 @@
 group = "dev.imranr.obtainium.silent_bridge_installer"
-version = "0.1.0"
+version = "0.2.0"
 
 apply plugin: "com.android.library"
 
+def resolvedCompileSdk = rootProject.ext.has("compileSdkVersion")
+        ? rootProject.ext.compileSdkVersion
+        : 35
+
 android {
     namespace = "dev.imranr.obtainium.silent_bridge_installer"
-    compileSdk = 35
+    compileSdk = resolvedCompileSdk
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

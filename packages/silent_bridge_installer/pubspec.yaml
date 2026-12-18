@@ -1,6 +1,6 @@
 name: silent_bridge_installer
 description: Local Flutter plugin bridging Obtainium to third-party bound silent installer services (Auto TCP/IP 5555).
-version: 0.1.0
+version: 0.2.0
 publish_to: 'none'
 
 environment:

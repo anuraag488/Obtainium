@@ -66,7 +66,8 @@ public class SilentBridgeInstallerPlugin
             channel = null;
         }
         if (ioExecutor != null) {
-            ioExecutor.shutdownNow();
+            // Graceful shutdown so an in-flight install bind finishes cleanly
+            ioExecutor.shutdown();
             ioExecutor = null;
         }
     }
@@ -85,8 +86,9 @@ public class SilentBridgeInstallerPlugin
             final String pkgArg = call.argument("packageName");
             final String targetPkg =
                     (pkgArg != null && !pkgArg.isEmpty()) ? pkgArg : DEFAULT_BRIDGE_PACKAGE;
+            final String targetAppPkg = call.argument("targetAppPackage");
             exec.execute(() -> {
-                final Map<String, Object> response = performPing(targetPkg);
+                final Map<String, Object> response = performPing(targetPkg, targetAppPkg);
                 mainHandler.post(() -> result.success(response));
             });
         } else if ("installViaBridge".equals(call.method)) {
@@ -95,8 +97,7 @@ public class SilentBridgeInstallerPlugin
                     (pkgArg != null && !pkgArg.isEmpty()) ? pkgArg : DEFAULT_BRIDGE_PACKAGE;
             final List<String> filePaths = call.argument("filePaths");
             final Boolean showNotifs = call.argument("showNotifications");
-            final Boolean allowFallbackArg = call.argument("allowSessionFallback");
-            final boolean allowFallback = allowFallbackArg != null && allowFallbackArg;
+            final Boolean allowFallback = call.argument("allowSessionFallback");
             exec.execute(() -> {
                 final Map<String, Object> response =
                         performInstall(targetPkg, filePaths, showNotifs, allowFallback);
@@ -107,12 +108,16 @@ public class SilentBridgeInstallerPlugin
         }
     }
 
-    private Map<String, Object> performPing(String targetPkg) {
+    private Map<String, Object> performPing(String targetPkg, @Nullable String targetAppPkg) {
+        final Bundle req = new Bundle();
+        if (targetAppPkg != null && !targetAppPkg.isEmpty()) {
+            req.putString("target_package", targetAppPkg);
+        }
         final Bundle reply = sendAndAwait(
                 targetPkg,
                 MSG_PING,
                 MSG_PONG,
-                new Bundle(),
+                req,
                 10L
         );
         final Map<String, Object> out = new HashMap<>();
@@ -121,6 +126,7 @@ public class SilentBridgeInstallerPlugin
             out.put("protocolVersion", 0);
             out.put("enabled", false);
             out.put("callerAllowed", false);
+            out.put("allowlistRestricted", false);
             out.put("adbPortOpen", false);
             out.put("adbPaired", false);
             return out;
@@ -129,6 +135,7 @@ public class SilentBridgeInstallerPlugin
         out.put("protocolVersion", reply.getInt("protocol_version", 0));
         out.put("enabled", reply.getBoolean("enabled", false));
         out.put("callerAllowed", reply.getBoolean("caller_allowed", false));
+        out.put("allowlistRestricted", reply.getBoolean("allowlist_restricted", false));
         out.put("adbPortOpen", reply.getBoolean("adb_port_open", false));
         out.put("adbPaired", reply.getBoolean("adb_paired", false));
         out.put("callerPackage", reply.getString("caller_package", ""));
@@ -139,7 +146,7 @@ public class SilentBridgeInstallerPlugin
             String targetPkg,
             @Nullable List<String> filePaths,
             @Nullable Boolean showNotifications,
-            boolean allowSessionFallback
+            @Nullable Boolean allowSessionFallback
     ) {
         if (filePaths == null || filePaths.isEmpty()) {
             return errorMap(false, STATUS_ERROR, "No APK files provided.");
@@ -180,7 +187,10 @@ public class SilentBridgeInstallerPlugin
         try {
             final Bundle payload = new Bundle();
             payload.putParcelableArrayList("uris", uris);
-            payload.putBoolean("allow_session_fallback", allowSessionFallback);
+            // Omit when null so Auto TCP/IP 5555 honors its own fallback preference.
+            if (allowSessionFallback != null) {
+                payload.putBoolean("allow_session_fallback", allowSessionFallback);
+            }
             if (showNotifications != null) {
                 payload.putBoolean("show_notifications", showNotifications);
             }

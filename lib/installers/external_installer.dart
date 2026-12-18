@@ -26,6 +26,9 @@ const int _confirmAttempts = 60;
 /// catch a background install that committed at the last moment.
 const int _singleCheckAttempts = 2;
 
+/// Short-lived cache window for bridge health pings during multi-app update checks.
+const Duration _pingCacheTtl = Duration(seconds: 10);
+
 /// Installs by handing the downloaded file to a user-chosen installer app.
 ///
 /// When `externalInstallerSilentBridge` is enabled and the
@@ -35,6 +38,10 @@ const int _singleCheckAttempts = 2;
 /// without SYSTEM_ALERT_WINDOW). Otherwise, the native bridge launches the
 /// installer Activity with `Intent.EXTRA_RETURN_RESULT`.
 class ExternalInstaller extends Installer {
+  static String? _cachedPingPkg;
+  static DateTime? _cachedPingAt;
+  static SilentBridgePingResult? _cachedPingResult;
+
   ExternalInstaller(super.settingsProvider);
 
   @override
@@ -42,6 +49,21 @@ class ExternalInstaller extends Installer {
 
   @override
   bool get wantsContainerHandoff => true;
+
+  Future<SilentBridgePingResult> _getBasePing(String targetPackage) async {
+    final now = DateTime.now();
+    if (_cachedPingPkg == targetPackage &&
+        _cachedPingResult != null &&
+        _cachedPingAt != null &&
+        now.difference(_cachedPingAt!) < _pingCacheTtl) {
+      return _cachedPingResult!;
+    }
+    final fresh = await SilentBridgeInstaller.ping(packageName: targetPackage);
+    _cachedPingPkg = targetPackage;
+    _cachedPingAt = now;
+    _cachedPingResult = fresh;
+    return fresh;
+  }
 
   @override
   Future<bool> canInstallSilently(App app) async {
@@ -54,16 +76,29 @@ class ExternalInstaller extends Installer {
       return false;
     }
 
-    final ping = await SilentBridgeInstaller.ping(packageName: targetPackage);
+    var ping = await _getBasePing(targetPackage);
     if (!ping.available) {
       AppLogger.info(
         'App will not be installed silently: $targetPackage does not expose silent IPC bridge: ${app.id}',
       );
       return false;
     }
-    if (!ping.enabled || !ping.callerAllowed) {
+    if (!ping.enabled) {
       AppLogger.info(
-        'App will not be installed silently: silent IPC bridge disabled or caller not allowed in $targetPackage (enabled=${ping.enabled}, callerAllowed=${ping.callerAllowed}): ${app.id}',
+        'App will not be installed silently: silent IPC bridge is disabled in $targetPackage: ${app.id}',
+      );
+      return false;
+    }
+    if (!ping.callerAllowed && ping.allowlistRestricted) {
+      // Obtainium itself is not in Skip UI selected packages; check if this specific target app is.
+      ping = await SilentBridgeInstaller.ping(
+        packageName: targetPackage,
+        targetAppPackage: app.id,
+      );
+    }
+    if (!ping.callerAllowed) {
+      AppLogger.info(
+        'App will not be installed silently: caller/target not allowed by $targetPackage Skip UI allowlist: ${app.id}',
       );
       return false;
     }
